@@ -14,6 +14,8 @@ type Config struct {
 	CloudID  string `json:"cloud_id,omitempty"`
 	CloudURL string `json:"cloud_url,omitempty"`
 	MCPURL   string `json:"mcp_url,omitempty"`
+	// Scopes overrides auth.DefaultScopes when set.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 func dir() (string, error) {

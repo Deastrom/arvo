@@ -15,7 +15,7 @@ Agent (Claude Code / OpenCode)
 arvo (Go binary)
   │ MCP Streamable HTTP + OAuth 2.1
   ▼
-mcp.atlassian.com/v1/mcp
+mcp.atlassian.com/v2/mcp
 ```
 
 ## Installation

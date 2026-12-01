@@ -46,6 +46,8 @@ type Tokens struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	// Issuer is the authorization server that issued these tokens.
+	Issuer string `json:"issuer,omitempty"`
 	// TokenURL overrides the default token endpoint (used in tests).
 	TokenURL string `json:"token_url,omitempty"`
 }

@@ -35,7 +35,7 @@ func TestConfigLoadCloudID(t *testing.T) {
 	data, _ := json.Marshal(map[string]string{
 		"cloud_id":  "myorg.atlassian.net",
 		"cloud_url": "https://myorg.atlassian.net",
-		"mcp_url":   "https://mcp.atlassian.com/v1/mcp",
+		"mcp_url":   "https://mcp.atlassian.com/v2/mcp",
 	})
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), data, 0600); err != nil {
 		t.Fatal(err)

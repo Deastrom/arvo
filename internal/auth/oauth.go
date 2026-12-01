@@ -17,15 +17,90 @@ import (
 	"time"
 )
 
+// Issuer is the authorization server that /v2/mcp's protected-resource
+// metadata names. Tokens and client_ids from any other issuer (e.g. the
+// retired v1 server at mcp.atlassian.com) are not accepted by v2.
+const Issuer = "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3"
+
+// DefaultScopes is v2's advertised scopes_supported, requested in full
+// because a standard MCP client does so when WWW-Authenticate names none.
+var DefaultScopes = []string{
+	"read:me",
+	"read:account",
+	"offline_access",
+	"email",
+	"read:jira:agent-interface",
+	"write:jira:agent-interface",
+	"search:jira:agent-interface",
+	"delete:jira:agent-interface",
+	"manage:jira:agent-interface",
+	"read:confluence:agent-interface",
+	"write:confluence:agent-interface",
+	"search:confluence:agent-interface",
+	"search:rovo:agent-interface",
+	"search:code:agent-interface",
+	"read:jsm:agent-interface",
+	"write:jsm:agent-interface",
+	"read:all:twg",
+	"write:all:twg",
+	"read:goals:agent-interface",
+	"write:goals:agent-interface",
+	"read:projects:agent-interface",
+	"write:projects:agent-interface",
+	"read:bitbucket:agent-interface",
+	"write:bitbucket:agent-interface",
+	"read:loom:agent-interface",
+	"write:loom:agent-interface",
+	"read:talent:agent-interface",
+	"write:talent:agent-interface",
+	"read:jira-align:agent-interface",
+	"write:jira-align:agent-interface",
+	"read:teams:agent-interface",
+	"write:teams:agent-interface",
+	"read:artifacts:agent-interface",
+	"write:artifacts:agent-interface",
+	"read:capacity-planning:agent-interface",
+	"write:capacity-planning:agent-interface",
+	"read:focus:agent-interface",
+	"write:focus:agent-interface",
+	"read:assets:agent-interface",
+	"write:assets:agent-interface",
+}
+
 const (
-	mcpBaseURL   = "https://mcp.atlassian.com"
-	tokenURL     = "https://cf.mcp.atlassian.com/v1/token"
-	registerURL  = "https://cf.mcp.atlassian.com/v1/register"
-	authorizeURL = "https://mcp.atlassian.com/v1/authorize"
+	tokenURL     = "https://auth.atlassian.com/oauth/token"
+	registerURL  = Issuer + "/dcr/register"
+	authorizeURL = "https://auth.atlassian.com/authorize"
 	callbackPort = "19876"
 	callbackPath = "/mcp/oauth/callback"
 	redirectURI  = "http://127.0.0.1:19876/mcp/oauth/callback"
 )
+
+// AuthorizeURL builds the browser authorization URL. Empty scopes means
+// DefaultScopes.
+func AuthorizeURL(clientID, challenge, state string, scopes []string) string {
+	if len(scopes) == 0 {
+		scopes = DefaultScopes
+	}
+	return fmt.Sprintf(
+		"%s?response_type=code&client_id=%s&redirect_uri=%s&code_challenge=%s&code_challenge_method=S256&state=%s&scope=%s",
+		authorizeURL,
+		url.QueryEscape(clientID),
+		url.QueryEscape(redirectURI),
+		challenge,
+		state,
+		url.QueryEscape(strings.Join(scopes, " ")),
+	)
+}
+
+// ReusableClientID returns the saved client_id when it was registered with
+// Issuer, or "" so that login registers a fresh one.
+func ReusableClientID(existing *Tokens) string {
+	if existing == nil || existing.Issuer != Issuer {
+		return ""
+	}
+	return existing.ClientID
+}
 
 // Register performs RFC 7591 dynamic client registration.
 // Returns a client_id on success.
@@ -62,7 +137,8 @@ func Register(clientName string) (string, error) {
 
 // Login performs the full OAuth 2.1 + PKCE authorization code flow.
 // clientID may be empty — if so, dynamic registration is attempted first.
-func Login(clientID string) (*Tokens, error) {
+// Empty scopes means DefaultScopes.
+func Login(clientID string, scopes []string) (*Tokens, error) {
 	var err error
 	if clientID == "" {
 		clientID, err = Register("arvo")
@@ -86,19 +162,7 @@ func Login(clientID string) (*Tokens, error) {
 
 	// Build authorization URL.
 	state := randomState()
-	// offline_access gets us a refresh token.
-	// The MCP server advertises the Jira/Confluence scopes itself; requesting
-	// an empty scope here lets Atlassian grant whatever the MCP app needs.
-	scope := "offline_access"
-	authURL := fmt.Sprintf(
-		"%s?response_type=code&client_id=%s&redirect_uri=%s&code_challenge=%s&code_challenge_method=S256&state=%s&scope=%s",
-		authorizeURL,
-		url.QueryEscape(clientID),
-		url.QueryEscape(redirectURI),
-		challenge,
-		state,
-		url.QueryEscape(scope),
-	)
+	authURL := AuthorizeURL(clientID, challenge, state, scopes)
 
 	fmt.Printf("Opening browser for Atlassian login...\nIf the browser does not open, visit:\n%s\n", authURL)
 	_ = openBrowser(authURL)
@@ -202,6 +266,7 @@ func parseTokenResponse(clientID string, resp *http.Response) (*Tokens, error) {
 	}
 	return &Tokens{
 		ClientID:     clientID,
+		Issuer:       Issuer,
 		AccessToken:  tr.AccessToken,
 		RefreshToken: tr.RefreshToken,
 		ExpiresAt:    expiry,
@@ -211,6 +276,9 @@ func parseTokenResponse(clientID string, resp *http.Response) (*Tokens, error) {
 // EnsureValid returns a valid token, refreshing if necessary.
 // Callers should SaveTokens after this if the returned token differs.
 func EnsureValid(t *Tokens) (*Tokens, bool, error) {
+	if t.Issuer != Issuer {
+		return nil, false, fmt.Errorf("saved login is from a retired Atlassian auth server — run `arvo auth login`")
+	}
 	if !t.IsExpired() {
 		return t, false, nil
 	}

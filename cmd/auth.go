@@ -23,12 +23,12 @@ var authLoginCmd = &cobra.Command{
 	Short: "Authenticate with Atlassian via OAuth 2.1",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		existing, _ := auth.LoadTokens()
-		clientID := ""
-		if existing != nil {
-			clientID = existing.ClientID
+		cfg, err := config.Load()
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
 		}
 
-		tokens, err := auth.Login(clientID)
+		tokens, err := auth.Login(auth.ReusableClientID(existing), cfg.Scopes)
 		if err != nil {
 			return err
 		}

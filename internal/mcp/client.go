@@ -18,7 +18,7 @@ const (
 	// override is configured. Callers needing a different endpoint (e.g.
 	// via the ARVO_MCP_URL env var or config's mcp_url) pass it explicitly
 	// to New.
-	DefaultURL = "https://mcp.atlassian.com/v1/mcp"
+	DefaultURL = "https://mcp.atlassian.com/v2/mcp"
 
 	protocolVersion = "2025-03-26"
 
