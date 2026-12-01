@@ -29,14 +29,23 @@ var confluenceGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		result, err := s.client.CallTool("getConfluencePage", map[string]any{
-			"cloudId": s.cloudID,
-			"pageId":  args[0],
-		})
+		result, err := s.client.CallTool("getConfluenceContent", pageArgs(s.cloudID, args[0], confluenceFull))
 		if err != nil {
 			return err
 		}
-		return printPage(result)
+		// v2 returns no comments with the page; --full fetches them separately.
+		var comments *mcp.ToolCallResult
+		if confluenceFull && !confluenceWantRaw() {
+			comments, err = s.client.CallTool("executeRead", map[string]any{
+				"name":    "listConfluenceComments",
+				"cloudId": s.cloudID,
+				"inputs":  map[string]any{"content-id": args[0]},
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return printPage(result, comments)
 	},
 }
 
@@ -49,7 +58,7 @@ var confluenceSearchCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		result, err := s.client.CallTool("searchConfluenceUsingCql", map[string]any{
+		result, err := s.client.CallTool("searchConfluence", map[string]any{
 			"cloudId": s.cloudID,
 			"cql":     args[0],
 		})
@@ -70,7 +79,24 @@ func confluenceWantRaw() bool {
 
 func confluenceWantJSON() bool { return confluenceJSON }
 
-func printPage(result *mcp.ToolCallResult) error {
+// pageArgs builds getConfluenceContent's v2 arguments: a cheap summary by
+// default, the full markdown body with --full.
+func pageArgs(cloudID, pageID string, full bool) map[string]any {
+	args := map[string]any{
+		"cloudId":    cloudID,
+		"content_id": pageID,
+		"detail":     "summary",
+	}
+	if full {
+		args["detail"] = "full"
+		args["content_format"] = "markdown"
+	}
+	return args
+}
+
+// printPage renders a getConfluenceContent result. comments is the
+// listConfluenceComments result for --full, or nil.
+func printPage(result, comments *mcp.ToolCallResult) error {
 	if confluenceWantRaw() {
 		return printToolResult(result)
 	}
@@ -81,7 +107,13 @@ func printPage(result *mcp.ToolCallResult) error {
 	if confluenceFull {
 		d, err := format.ParsePageDetail(text)
 		if err != nil {
-			return printToolResult(result)
+			return err
+		}
+		if comments != nil {
+			if d.Comments, err = format.ParsePageComments(mcp.TextContent(comments)); err != nil {
+				return err
+			}
+			d.CommentCount = len(d.Comments)
 		}
 		if confluenceWantJSON() {
 			return printJSON(d)
@@ -91,7 +123,7 @@ func printPage(result *mcp.ToolCallResult) error {
 	}
 	p, err := format.ParsePage(text)
 	if err != nil {
-		return printToolResult(result)
+		return err
 	}
 	if confluenceWantJSON() {
 		return printJSON(p)
@@ -110,7 +142,7 @@ func printPageSearch(result *mcp.ToolCallResult) error {
 	}
 	r, err := format.ParsePageSearch(text)
 	if err != nil {
-		return printToolResult(result)
+		return err
 	}
 	if confluenceWantJSON() {
 		return printJSON(r)
