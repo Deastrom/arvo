@@ -1,7 +1,6 @@
 package format
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -31,26 +30,54 @@ type PageDetail struct {
 	Comments []Comment `json:"comments,omitempty"`
 }
 
-// ParsePage extracts a curated PageSummary from the MCP text response.
+// ParsePage extracts a curated PageSummary from a getConfluenceContent
+// response requested with detail:"summary".
 func ParsePage(text string) (*PageSummary, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("parse page: %w", err)
+	data, err := decodeV2(text, "page")
+	if err != nil {
+		return nil, err
 	}
-	return extractPageSummary(raw), nil
+	return extractPageSummary(data), nil
 }
 
-// ParsePageDetail extracts a PageDetail (full body + comments).
+// ParsePageDetail extracts a PageDetail from a getConfluenceContent response
+// requested with detail:"full". v2 returns no comments with the page;
+// callers fill Comments from ParsePageComments.
 func ParsePageDetail(text string) (*PageDetail, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("parse page detail: %w", err)
+	data, err := decodeV2(text, "page detail")
+	if err != nil {
+		return nil, err
 	}
-	summary := extractPageSummary(raw)
-	detail := &PageDetail{PageSummary: *summary}
-	detail.Body = extractPageBody(raw)
-	detail.Comments = extractPageComments(raw)
-	return detail, nil
+	return &PageDetail{
+		PageSummary: *extractPageSummary(data),
+		Body:        strPath(data, "body", "value"),
+	}, nil
+}
+
+// ParsePageComments extracts comments from a listConfluenceComments response.
+// v2 comments carry only the author's account ID, not a display name.
+func ParsePageComments(text string) ([]Comment, error) {
+	data, err := decodeV2(text, "page comments")
+	if err != nil {
+		return nil, err
+	}
+	items, err := requireArray(data, "comments", "page comments")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Comment, 0, len(items))
+	for _, item := range items {
+		cm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, Comment{
+			Author: strVal(cm, "authorAccountId"),
+			Date:   fmtDate(strVal(cm, "createdAt")),
+			Body:   strPath(cm, "body", "value"),
+		})
+	}
+	return out, nil
 }
 
 // PrintPageSummary writes the default curated text view to w.
@@ -99,9 +126,6 @@ func PrintPageDetail(w io.Writer, d *PageDetail) {
 	} else if savedSnip != "" {
 		fmt.Fprintf(w, "\nBody:\n%s\n", indent(savedSnip, "  "))
 	}
-	if d.CommentCount > 0 && len(d.Comments) == 0 {
-		fmt.Fprintf(w, "\n(comments not expanded — %d known; use --raw to fetch)\n", d.CommentCount)
-	}
 	if len(d.Comments) > 0 {
 		fmt.Fprintf(w, "\n--- Comments (%d) ---\n", len(d.Comments))
 		for i, c := range d.Comments {
@@ -112,148 +136,18 @@ func PrintPageDetail(w io.Writer, d *PageDetail) {
 
 // --- extraction helpers ---
 
-func extractPageSummary(raw map[string]any) *PageSummary {
-	p := &PageSummary{}
-	p.ID = strVal(raw, "id")
-	p.Title = strVal(raw, "title")
-	p.Status = strVal(raw, "status")
-
-	// Space: v1 API has space.key; v2 has spaceId (no name without expansion).
-	if space := mapGet[map[string]any](raw, "space"); space != nil {
-		p.Space = strVal(space, "key")
+// extractPageSummary reads getConfluenceContent's data payload. v2 exposes
+// only spaceId (no space key), and the page URL is not returned.
+func extractPageSummary(data map[string]any) *PageSummary {
+	version := mapGet[map[string]any](mapGet[map[string]any](data, "metadata"), "version")
+	return &PageSummary{
+		ID:           strVal(data, "id"),
+		Title:        strVal(data, "title"),
+		Status:       strVal(data, "status"),
+		Space:        strVal(data, "spaceId"),
+		Version:      int(numVal(version, "number")),
+		LastModified: fmtDate(strVal(version, "createdAt")),
+		ModifiedBy:   strPath(version, "author", "displayName"),
+		BodySnip:     runeSnip(strPath(data, "summary", "excerpt"), bodySnipLen),
 	}
-
-	// Version: v1 has version.when + version.by.displayName;
-	//          v2 has version.createdAt + version.authorId (no displayName).
-	if ver := mapGet[map[string]any](raw, "version"); ver != nil {
-		p.Version = int(numVal(ver, "number"))
-		// v1 field
-		when := strVal(ver, "when")
-		if when == "" {
-			// v2 field
-			when = strVal(ver, "createdAt")
-		}
-		p.LastModified = fmtDate(when)
-		if by := mapGet[map[string]any](ver, "by"); by != nil {
-			p.ModifiedBy = strVal(by, "displayName")
-		}
-		// v2 authorId only — we don't have displayName without another call; leave empty.
-	}
-
-	// URL: v1 provides _links.base + _links.webui.
-	// v2 does not include _links; construct from spaceId/id if possible.
-	if links := mapGet[map[string]any](raw, "_links"); links != nil {
-		if base := strVal(links, "base"); base != "" {
-			p.URL = base + strVal(links, "webui")
-		} else {
-			p.URL = strVal(links, "webui")
-		}
-	}
-
-	body := extractPageBody(raw)
-	p.BodySnip = runeSnip(body, bodySnipLen)
-
-	// Comment count: prefer children.comment.size (v1), fall back to metadata.
-	if children := mapGet[map[string]any](raw, "children"); children != nil {
-		if cc := mapGet[map[string]any](children, "comment"); cc != nil {
-			p.CommentCount = int(numVal(cc, "size"))
-		}
-	}
-	if p.CommentCount == 0 {
-		if meta := mapGet[map[string]any](raw, "metadata"); meta != nil {
-			if fc := mapGet[map[string]any](meta, "frontend"); fc != nil {
-				p.CommentCount = int(numVal(fc, "comments"))
-			}
-		}
-	}
-
-	return p
-}
-
-func extractPageBody(raw map[string]any) string {
-	body := mapGet[map[string]any](raw, "body")
-	if body == nil {
-		return ""
-	}
-
-	// v2 API: body is a top-level ADF document {type:"doc", content:[...]}.
-	if strVal(body, "type") == "doc" {
-		return adfToText(body)
-	}
-
-	// v1 API: body has named format sub-objects.
-	for _, bodyFmt := range []string{"storage", "atlas_doc_format", "view", "export_view"} {
-		f := mapGet[map[string]any](body, bodyFmt)
-		if f == nil {
-			continue
-		}
-		value := strVal(f, "value")
-		if value == "" {
-			continue
-		}
-		// atlas_doc_format value is a JSON-serialised ADF string, not HTML.
-		if bodyFmt == "atlas_doc_format" {
-			var adf map[string]any
-			if err := json.Unmarshal([]byte(value), &adf); err == nil {
-				return adfToText(adf)
-			}
-			// Malformed ADF JSON — fall through and strip tags as best-effort.
-		}
-		return stripTags(value)
-	}
-	return ""
-}
-
-func extractPageComments(raw map[string]any) []Comment {
-	// Comments may be nested under children.comment.results.
-	children := mapGet[map[string]any](raw, "children")
-	if children == nil {
-		return nil
-	}
-	comment := mapGet[map[string]any](children, "comment")
-	if comment == nil {
-		return nil
-	}
-	results, ok := comment["results"].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]Comment, 0, len(results))
-	for _, item := range results {
-		cm, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		body := extractPageBody(cm) // comments have same body structure
-		ver := mapGet[map[string]any](cm, "version")
-		author := ""
-		date := ""
-		if ver != nil {
-			date = fmtDate(strVal(ver, "when"))
-			if by := mapGet[map[string]any](ver, "by"); by != nil {
-				author = strVal(by, "displayName")
-			}
-		}
-		out = append(out, Comment{Author: author, Date: date, Body: body})
-	}
-	return out
-}
-
-// stripTags removes HTML tags from a string, leaving plain text.
-func stripTags(s string) string {
-	var sb strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-			sb.WriteRune(' ')
-		case !inTag:
-			sb.WriteRune(r)
-		}
-	}
-	// Collapse whitespace.
-	return strings.Join(strings.Fields(sb.String()), " ")
 }

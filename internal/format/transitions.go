@@ -1,7 +1,6 @@
 package format
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 )
@@ -12,16 +11,16 @@ type Transition struct {
 	Name string `json:"name"`
 }
 
-// ParseTransitions extracts transitions from the MCP text response of
-// getTransitionsForJiraIssue.
+// ParseTransitions extracts transitions from an executeRead
+// listJiraIssueTransitions response.
 func ParseTransitions(text string) ([]Transition, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("parse transitions: %w", err)
+	data, err := decodeV2(text, "transitions")
+	if err != nil {
+		return nil, err
 	}
-	items, ok := raw["transitions"].([]any)
-	if !ok {
-		return nil, fmt.Errorf("parse transitions: no transitions array in response")
+	items, err := requireArray(data, "transitions", "transitions")
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Transition, 0, len(items))
 	for _, item := range items {
