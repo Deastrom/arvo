@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/Deastrom/arvo/internal/auth"
@@ -64,7 +63,7 @@ var authLoginCmd = &cobra.Command{
 			if err := config.Save(cfg); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
-			fmt.Fprintf(os.Stdout, "Default site set to: %s (%s)\n", site.Name, site.URL)
+			fmt.Fprintf(os.Stdout, "Default site set to: %s\n", site.URL)
 		}
 
 		fmt.Fprintln(os.Stdout, "Login successful.")
@@ -73,10 +72,26 @@ var authLoginCmd = &cobra.Command{
 }
 
 // mcpSite is a site entry returned by getAccessibleAtlassianResources.
+// v2 returns no site name.
 type mcpSite struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	ID  string `json:"cloudId"`
+	URL string `json:"url"`
+}
+
+// parseSites reads getAccessibleAtlassianResources' {"data":{"resources":[...]}}.
+func parseSites(text string) ([]mcpSite, error) {
+	var resp struct {
+		Data *struct {
+			Resources []mcpSite `json:"resources"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+		return nil, fmt.Errorf("parse sites: %w", err)
+	}
+	if resp.Data == nil {
+		return nil, fmt.Errorf("parse sites: v2 response missing \"data\" envelope: %s", text)
+	}
+	return resp.Data.Resources, nil
 }
 
 // fetchSitesViaMCP calls the MCP tool getAccessibleAtlassianResources to get
@@ -86,39 +101,19 @@ func fetchSitesViaMCP(client *mcp.Client) ([]mcpSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	text := mcp.TextContent(result)
-
-	// The MCP tool returns JSON embedded in a text block.
-	// Try to parse it directly first.
-	var sites []mcpSite
-	if err := json.Unmarshal([]byte(text), &sites); err == nil {
-		return sites, nil
-	}
-
-	// Some responses wrap in a content block — try to find a JSON array.
-	start := strings.Index(text, "[")
-	end := strings.LastIndex(text, "]")
-	if start >= 0 && end > start {
-		if err := json.Unmarshal([]byte(text[start:end+1]), &sites); err == nil {
-			return sites, nil
-		}
-	}
-
-	// Fall back: return a single synthesized entry from whatever text we got,
-	// so the user at least sees something useful.
-	return nil, fmt.Errorf("could not parse sites from MCP response: %s", text)
+	return parseSites(mcp.TextContent(result))
 }
 
 // pickSite prompts the user to choose a site when multiple are available.
 func pickSite(sites []mcpSite) (mcpSite, error) {
 	if len(sites) == 1 {
-		fmt.Fprintf(os.Stdout, "One site found: %s (%s)\n", sites[0].Name, sites[0].URL)
+		fmt.Fprintf(os.Stdout, "One site found: %s\n", sites[0].URL)
 		return sites[0], nil
 	}
 
 	fmt.Fprintln(os.Stdout, "\nMultiple Atlassian sites found. Pick one:")
 	for i, s := range sites {
-		fmt.Fprintf(os.Stdout, "  [%d] %s  %s\n", i+1, s.Name, s.URL)
+		fmt.Fprintf(os.Stdout, "  [%d] %s\n", i+1, s.URL)
 	}
 	fmt.Fprint(os.Stdout, "Enter number: ")
 	var choice int
