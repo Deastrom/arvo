@@ -1,7 +1,6 @@
 package format
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -38,109 +37,63 @@ type PageSearchResult struct {
 	Pages []PageRow `json:"pages"`
 }
 
-// ParseIssueSearch parses a JQL search result from MCP TextContent.
+// ParseIssueSearch parses a searchJiraIssuesUsingJql response. v2 pages
+// with nextPageToken and returns no total, so Total is the row count.
 func ParseIssueSearch(text string) (*IssueSearchResult, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("parse issue search: %w", err)
+	data, err := decodeV2(text, "issue search")
+	if err != nil {
+		return nil, err
 	}
-
+	issues, err := requireArray(data, "issues", "issue search")
+	if err != nil {
+		return nil, err
+	}
 	result := &IssueSearchResult{}
-
-	issues, ok := raw["issues"].([]any)
-	if !ok {
-		issues, _ = raw["results"].([]any)
-	}
-
 	for _, item := range issues {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
 		fields := mapGet[map[string]any](m, "fields")
-		row := IssueRow{
+		result.Issues = append(result.Issues, IssueRow{
 			Key:      strVal(m, "key"),
 			Type:     strPath(fields, "issuetype", "name"),
 			Status:   strPath(fields, "status", "name"),
 			Priority: strPath(fields, "priority", "name"),
 			Assignee: strPath(fields, "assignee", "displayName"),
 			Summary:  strVal(fields, "summary"),
-		}
-		result.Issues = append(result.Issues, row)
+		})
 	}
-
-	// total may be absent (MCP pagination); derive from result count.
-	result.Total = int(numVal(raw, "total"))
-	if result.Total == 0 {
-		result.Total = len(result.Issues)
-	}
-
+	result.Total = len(result.Issues)
 	return result, nil
 }
 
-// ParsePageSearch parses a CQL search result from MCP TextContent.
-// The Confluence search API wraps each result under a "content" key;
-// metadata (title, lastModified, space) is on the result itself.
+// ParsePageSearch parses a searchConfluence response. Each result wraps the
+// content (id, type) under "content"; title, lastModified and the space
+// title (resultGlobalContainer) sit on the result itself. v2 search results
+// carry no author, so ModifiedBy stays empty.
 func ParsePageSearch(text string) (*PageSearchResult, error) {
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("parse page search: %w", err)
+	data, err := decodeV2(text, "page search")
+	if err != nil {
+		return nil, err
 	}
-
-	result := &PageSearchResult{}
-	result.Total = int(numVal(raw, "totalSize"))
-	if result.Total == 0 {
-		result.Total = int(numVal(raw, "total"))
+	results, err := requireArray(data, "results", "page search")
+	if err != nil {
+		return nil, err
 	}
-
-	results, ok := raw["results"].([]any)
-	if !ok {
-		results, _ = raw["pages"].([]any)
-	}
-
+	result := &PageSearchResult{Total: int(numVal(data, "totalSize"))}
 	for _, item := range results {
 		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-
-		// Content object holds id and type.
-		content := mapGet[map[string]any](m, "content")
-
-		row := PageRow{
+		result.Pages = append(result.Pages, PageRow{
+			ID:           strPath(m, "content", "id"),
 			Title:        strVal(m, "title"),
+			Space:        strPath(m, "resultGlobalContainer", "title"),
 			LastModified: fmtDate(strVal(m, "lastModified")),
-		}
-
-		if content != nil {
-			row.ID = strVal(content, "id")
-		} else {
-			// Fallback: some endpoints put id at root.
-			row.ID = strVal(m, "id")
-		}
-
-		// Space: prefer resultGlobalContainer.title, fall back to space.key.
-		if gc := mapGet[map[string]any](m, "resultGlobalContainer"); gc != nil {
-			row.Space = strVal(gc, "title")
-		} else if space := mapGet[map[string]any](m, "space"); space != nil {
-			row.Space = strVal(space, "key")
-		}
-
-		// Author: from content.history.createdBy or version.by.
-		if content != nil {
-			if hist := mapGet[map[string]any](content, "history"); hist != nil {
-				row.ModifiedBy = strPath(hist, "createdBy", "displayName")
-			}
-		}
-		if row.ModifiedBy == "" {
-			if ver := mapGet[map[string]any](m, "version"); ver != nil {
-				row.ModifiedBy = strPath(ver, "by", "displayName")
-			}
-		}
-
-		result.Pages = append(result.Pages, row)
+		})
 	}
-
 	return result, nil
 }
 

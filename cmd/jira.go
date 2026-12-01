@@ -30,14 +30,27 @@ var jiraGetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// evidence is the v2 view closest to v1's field set.
 		result, err := s.client.CallTool("getJiraIssue", map[string]any{
 			"cloudId":      s.cloudID,
 			"issueIdOrKey": args[0],
+			"view":         "evidence",
 		})
 		if err != nil {
 			return err
 		}
-		return printIssue(result, s.cloudURL)
+		// No v2 issue view includes comment text; --full fetches it separately.
+		var comments *mcp.ToolCallResult
+		if jiraFull && !wantRaw() {
+			comments, err = s.client.CallTool("listJiraIssueComments", map[string]any{
+				"cloudId":      s.cloudID,
+				"issueIdOrKey": args[0],
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return printIssue(result, comments, s.cloudURL)
 	},
 }
 
@@ -79,20 +92,12 @@ var jiraCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		toolArgs := map[string]any{
-			"cloudId":       s.cloudID,
-			"projectKey":    jiraProject,
-			"summary":       jiraSummary,
-			"issueTypeName": jiraIssueType,
-		}
-		if jiraDescription != "" {
-			toolArgs["description"] = jiraDescription
-		}
+		toolArgs := createIssueArgs(s.cloudID, jiraProject, jiraSummary, jiraIssueType, jiraDescription)
 		result, err := s.client.CallTool("createJiraIssue", toolArgs)
 		if err != nil {
 			return err
 		}
-		return printIssue(result, s.cloudURL)
+		return printIssue(result, nil, s.cloudURL)
 	},
 }
 
@@ -110,9 +115,10 @@ var jiraTransitionsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		result, err := s.client.CallTool("getTransitionsForJiraIssue", map[string]any{
-			"cloudId":      s.cloudID,
-			"issueIdOrKey": args[0],
+		result, err := s.client.CallTool("executeRead", map[string]any{
+			"name":    "listJiraIssueTransitions",
+			"cloudId": s.cloudID,
+			"inputs":  map[string]any{"issueIdOrKey": args[0]},
 		})
 		if err != nil {
 			return err
@@ -126,7 +132,7 @@ var jiraTransitionsCmd = &cobra.Command{
 		}
 		transitions, err := format.ParseTransitions(text)
 		if err != nil {
-			return printToolResult(result)
+			return err
 		}
 		if wantJSON() {
 			return printJSON(transitions)
@@ -148,16 +154,7 @@ var jiraTransitionCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		toolArgs := map[string]any{
-			"cloudId":      s.cloudID,
-			"issueIdOrKey": args[0],
-			"transition":   map[string]any{"id": jiraTransitionTo},
-		}
-		if jiraTransitionResolution != "" {
-			toolArgs["fields"] = map[string]any{
-				"resolution": map[string]any{"name": jiraTransitionResolution},
-			}
-		}
+		toolArgs := transitionArgs(s.cloudID, args[0], jiraTransitionTo, jiraTransitionResolution)
 		result, err := s.client.CallTool("transitionJiraIssue", toolArgs)
 		if err != nil {
 			return err
@@ -180,7 +177,7 @@ var jiraCommentCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		result, err := s.client.CallTool("addCommentToJiraIssue", map[string]any{
+		result, err := s.client.CallTool("addOrEditJiraIssueComment", map[string]any{
 			"cloudId":      s.cloudID,
 			"issueIdOrKey": args[0],
 			"commentBody":  jiraCommentBody,
@@ -208,7 +205,9 @@ func wantRaw() bool {
 // wantJSON reports whether the caller wants curated JSON output.
 func wantJSON() bool { return jiraJSON }
 
-func printIssue(result *mcp.ToolCallResult, cloudURL string) error {
+// printIssue renders a getJiraIssue result. comments is the
+// listJiraIssueComments result for --full, or nil.
+func printIssue(result, comments *mcp.ToolCallResult, cloudURL string) error {
 	if wantRaw() {
 		return printToolResult(result)
 	}
@@ -219,7 +218,12 @@ func printIssue(result *mcp.ToolCallResult, cloudURL string) error {
 	if jiraFull {
 		d, err := format.ParseIssueDetail(text)
 		if err != nil {
-			return printToolResult(result)
+			return err
+		}
+		if comments != nil {
+			if d.Comments, err = format.ParseIssueComments(mcp.TextContent(comments)); err != nil {
+				return err
+			}
 		}
 		d.URL = format.IssueURL(cloudURL, d.Key)
 		if wantJSON() {
@@ -230,7 +234,7 @@ func printIssue(result *mcp.ToolCallResult, cloudURL string) error {
 	}
 	s, err := format.ParseIssue(text)
 	if err != nil {
-		return printToolResult(result)
+		return err
 	}
 	s.URL = format.IssueURL(cloudURL, s.Key)
 	if wantJSON() {
@@ -253,7 +257,7 @@ func printIssueSearch(result *mcp.ToolCallResult) error {
 	// text rows (no-op currently; reserved for future per-issue expansion).
 	r, err := format.ParseIssueSearch(text)
 	if err != nil {
-		return printToolResult(result)
+		return err
 	}
 	if wantJSON() {
 		return printJSON(r)
@@ -292,4 +296,31 @@ func init() {
 
 	jiraCmd.AddCommand(jiraGetCmd, jiraSearchCmd, jiraCreateCmd, jiraTransitionsCmd, jiraTransitionCmd, jiraCommentCmd)
 	rootCmd.AddCommand(jiraCmd)
+}
+
+// createIssueArgs builds createJiraIssue's v2 arguments.
+func createIssueArgs(cloudID, project, summary, issueType, description string) map[string]any {
+	args := map[string]any{
+		"cloudId":    cloudID,
+		"projectKey": project,
+		"summary":    summary,
+		"issueType":  issueType,
+	}
+	if description != "" {
+		args["description"] = description
+	}
+	return args
+}
+
+// transitionArgs builds transitionJiraIssue's v2 arguments.
+func transitionArgs(cloudID, key, transitionID, resolution string) map[string]any {
+	args := map[string]any{
+		"cloudId":      cloudID,
+		"issueIdOrKey": key,
+		"transitionId": transitionID,
+	}
+	if resolution != "" {
+		args["fields"] = map[string]any{"resolution": map[string]any{"name": resolution}}
+	}
+	return args
 }

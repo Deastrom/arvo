@@ -97,6 +97,7 @@ func TestEnsureValidNotExpired(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	tok := &auth.Tokens{
 		ClientID:     "cid",
+		Issuer:       auth.Issuer,
 		AccessToken:  "original",
 		RefreshToken: "rtoken",
 		ExpiresAt:    time.Now().Add(time.Hour),
@@ -137,6 +138,7 @@ func TestEnsureValidRefreshes(t *testing.T) {
 	// Expired token pointing at our fake token server.
 	tok := &auth.Tokens{
 		ClientID:     "cid",
+		Issuer:       auth.Issuer,
 		AccessToken:  "old-access",
 		RefreshToken: "old-refresh",
 		ExpiresAt:    time.Now().Add(-time.Hour),
@@ -155,8 +157,34 @@ func TestEnsureValidRefreshes(t *testing.T) {
 	}
 }
 
+func TestEnsureValid_GivenExpiredV2Token_WhenRefreshed_ThenKeepsV2Issuer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "new-access-token",
+			"refresh_token": "new-refresh-token",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+	tok := &auth.Tokens{
+		ClientID:     "cid",
+		Issuer:       auth.Issuer,
+		RefreshToken: "old-refresh",
+		ExpiresAt:    time.Now().Add(-time.Hour),
+		TokenURL:     srv.URL,
+	}
+	got, _, err := auth.EnsureValid(tok)
+	if err != nil {
+		t.Fatalf("EnsureValid: %v", err)
+	}
+	if got.Issuer != auth.Issuer {
+		t.Errorf("refreshed Issuer = %q, want %q", got.Issuer, auth.Issuer)
+	}
+}
+
 func TestEnsureValidNoRefreshToken(t *testing.T) {
 	tok := &auth.Tokens{
+		Issuer:      auth.Issuer,
 		AccessToken: "old",
 		ExpiresAt:   time.Now().Add(-time.Hour),
 	}
